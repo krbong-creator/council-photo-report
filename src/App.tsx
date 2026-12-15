@@ -25,6 +25,7 @@ import { FontSettingsModal } from './components/FontSettingsModal'
 import { MobileImportSheet } from './components/MobileImportSheet'
 import { MobilePageStream } from './components/MobilePageStream'
 import {
+  APP_VERSION,
   DEFAULT_COMPANY_NAME,
   PAGE_NUMBER_OPTIONS,
   getSlotLabel,
@@ -43,7 +44,12 @@ import {
   savePhotoBlob,
 } from './lib/db'
 import { buildExportFileName, deliverExportFile, isMobileDevice } from './lib/fileDelivery'
-import { syncCustomFontsToPreview } from './lib/fontLoader'
+import {
+  loadPdfFontMode,
+  savePdfFontMode,
+  syncCustomFontsToPreview,
+  validateTrueTypeFontBuffer,
+} from './lib/fontLoader'
 import { generateId, naturalSortFiles, processImagesSerially } from './lib/imageProcessor'
 import type {
   ColumnKey,
@@ -51,6 +57,7 @@ import type {
   ImportProgress,
   PageNumberStyle,
   PageSlotsTuple,
+  PdfFontMode,
   PhotoSlot,
   ReportPage,
   RotationDeg,
@@ -93,6 +100,7 @@ export function App() {
     regularName: null,
     boldName: null,
   })
+  const [pdfFontMode, setPdfFontMode] = useState<PdfFontMode>(() => loadPdfFontMode())
   const [swapSource, setSwapSource] = useState<SwapSelection | null>(null)
   const [progress, setProgress] = useState<ImportProgress>({
     active: false,
@@ -547,14 +555,28 @@ export function App() {
     [showToast],
   )
 
+  const handleChangePdfFontMode = useCallback(
+    (mode: PdfFontMode) => {
+      setPdfFontMode(mode)
+      savePdfFontMode(mode)
+      showToast(
+        mode === 'standard'
+          ? '已切换为 PDF 原生标准字体（100% 防丢字模式）'
+          : '已切换为 Carlito / 自定义 TTF 字体（完整嵌入模式）',
+      )
+    },
+    [showToast],
+  )
+
   const handleUploadCustomFont = useCallback(
     async (slot: 'regular' | 'bold', file: File) => {
       const buffer = await file.arrayBuffer()
+      validateTrueTypeFontBuffer(buffer, file.name)
       await saveCustomFont(slot, file.name, buffer)
       const meta = await getCustomFontMeta()
       setFontMeta(meta)
       await syncCustomFontsToPreview()
-      showToast(`已加载本地字体：${file.name}`)
+      showToast(`已加载本地 TrueType 字体：${file.name}`)
     },
     [showToast],
   )
@@ -582,9 +604,14 @@ export function App() {
 
     try {
       const { generateReportPdf } = await import('./lib/pdfExporter')
-      const pdfBlob = await generateReportPdf(pages, pageNumberStyle, (cur, tot, detail) => {
-        setProgress({ active: true, current: cur, total: tot, label: detail })
-      })
+      const pdfBlob = await generateReportPdf(
+        pages,
+        pageNumberStyle,
+        pdfFontMode,
+        (cur, tot, detail) => {
+          setProgress({ active: true, current: cur, total: tot, label: detail })
+        },
+      )
       const fileName = buildExportFileName(pages[0]?.lokasi ?? '', 'pdf')
       const result = await deliverExportFile(
         pdfBlob,
@@ -604,7 +631,7 @@ export function App() {
       setExportingType(null)
       setProgress({ active: false, current: 0, total: 0, label: '' })
     }
-  }, [isBusy, pages, pageNumberStyle, showToast])
+  }, [isBusy, pages, pageNumberStyle, pdfFontMode, showToast])
 
   const handleExportExcel = useCallback(async () => {
     if (isBusy) return
@@ -677,10 +704,19 @@ export function App() {
               className="h-8 w-8 shrink-0 rounded-lg shadow-xs"
             />
             <div className="min-w-0">
-              <h1 className="truncate text-[13px] font-bold tracking-tight text-slate-900 sm:text-base">
-                Council 施工照片报告
-                <span className="hidden sm:inline">生成器</span>
-              </h1>
+              <div className="flex items-center gap-1.5">
+                <h1 className="truncate text-[13px] font-bold tracking-tight text-slate-900 sm:text-base">
+                  Council 施工照片报告
+                  <span className="hidden sm:inline">生成器</span>
+                </h1>
+                <span
+                  id="app-version-badge"
+                  className="shrink-0 rounded-md bg-[#0f3d66] px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-white"
+                  title="当前应用版本号"
+                >
+                  {APP_VERSION}
+                </span>
+              </div>
               <div className="flex items-center gap-1 text-[11px] text-emerald-700">
                 <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate sm:hidden">纯本地离线 · 零上传</span>
@@ -726,12 +762,20 @@ export function App() {
               id="btn-font-settings"
               type="button"
               onClick={() => setShowFontModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:text-[#0f3d66]"
-              title="加载本机自定义字体 (.ttf)"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                pdfFontMode === 'standard'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-[#0f3d66]'
+              }`}
+              title="PDF 字体设置（支持 Carlito / 自定义 .ttf / 标准字体防丢字模式）"
             >
               <Type className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">
-                {fontMeta.regularName ? '已用自定义字体' : '字体设置'}
+                {pdfFontMode === 'standard'
+                  ? '标准字体(防丢字)'
+                  : fontMeta.regularName
+                    ? '已用自定义字体'
+                    : '字体设置'}
               </span>
             </button>
 
@@ -1104,7 +1148,9 @@ export function App() {
       <FontSettingsModal
         open={showFontModal}
         fontMeta={fontMeta}
+        pdfFontMode={pdfFontMode}
         onClose={() => setShowFontModal(false)}
+        onChangePdfFontMode={handleChangePdfFontMode}
         onUploadFont={handleUploadCustomFont}
         onResetFont={handleResetCustomFont}
       />

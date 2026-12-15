@@ -1,17 +1,62 @@
+import type { PdfFontMode } from '../types/report'
 import { getCustomFont } from './db'
 
 const DEFAULT_REGULAR_FONT_URL = '/fonts/Carlito-Regular.ttf'
 const DEFAULT_BOLD_FONT_URL = '/fonts/Carlito-Bold.ttf'
+const PDF_FONT_MODE_STORAGE_KEY = 'council_report_pdf_font_mode_v1'
 
 let cachedDefaultRegular: ArrayBuffer | null = null
 let cachedDefaultBold: ArrayBuffer | null = null
+
+export function loadPdfFontMode(): PdfFontMode {
+  try {
+    const saved = localStorage.getItem(PDF_FONT_MODE_STORAGE_KEY)
+    return saved === 'standard' ? 'standard' : 'ttf'
+  } catch {
+    return 'ttf'
+  }
+}
+
+export function savePdfFontMode(mode: PdfFontMode): void {
+  try {
+    localStorage.setItem(PDF_FONT_MODE_STORAGE_KEY, mode)
+  } catch (err) {
+    console.warn('保存 PDF 字体模式失败', err)
+  }
+}
+
+/**
+ * Validates that a font binary is an uncompressed TrueType/OpenType font (not WOFF/WOFF2/HTML)
+ * to prevent iOS PDFKit missing-glyph bugs.
+ */
+export function validateTrueTypeFontBuffer(buf: ArrayBuffer, label = '字体文件'): void {
+  if (buf.byteLength < 1024) {
+    throw new Error(`${label}过小或已损坏`)
+  }
+  const header = new Uint8Array(buf, 0, 4)
+  const hex = Array.from(header)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join(' ')
+  const ascii = String.fromCharCode(...header)
+
+  if (ascii === 'wOFF' || ascii === 'wOF2') {
+    throw new Error(`${label}是 WOFF/WOFF2 压缩网页字体，iOS 预览会丢字，请改用原始 .ttf 文件`)
+  }
+
+  const isTrueType = hex === '00 01 00 00' || ascii === 'true' || ascii === 'OTTO'
+  if (!isTrueType) {
+    throw new Error(`${label}不是有效的 TrueType (.ttf) 字体格式（文件头: ${hex}）`)
+  }
+}
 
 async function fetchLocalFont(url: string): Promise<ArrayBuffer> {
   const res = await fetch(url)
   if (!res.ok) {
     throw new Error(`无法加载本地字体文件: ${url}`)
   }
-  return res.arrayBuffer()
+  const buf = await res.arrayBuffer()
+  validateTrueTypeFontBuffer(buf, url)
+  return buf
 }
 
 export interface ExportFontBuffers {

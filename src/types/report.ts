@@ -6,6 +6,8 @@ export type RotationDeg = 0 | 90 | 180 | 270
 
 export type PageNumberStyle = 'en' | 'ms' | 'numeric' | 'none'
 
+export type PdfFontMode = 'ttf' | 'standard'
+
 export interface PhotoSlot {
   id: string
   fit: FitMode

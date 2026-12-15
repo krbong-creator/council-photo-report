@@ -1,9 +1,11 @@
 import fontkit from '@pdf-lib/fontkit'
-import { PDFDocument, type PDFFont, rgb } from 'pdf-lib'
+import { PDFDocument, type PDFFont, StandardFonts, rgb } from 'pdf-lib'
 import {
   A4_LAYOUT,
   COLUMNS,
   CONTENT_RIGHT_MM,
+  ISO_A4_LANDSCAPE_HEIGHT_PT,
+  ISO_A4_LANDSCAPE_WIDTH_PT,
   PHOTO_COL_WIDTH_MM,
   PHOTO_GRID_LEFT_MM,
   PHOTO_GRID_WIDTH_MM,
@@ -12,13 +14,13 @@ import {
   getSlotCoordsMm,
   mmToPt,
 } from '../constants/layout'
-import type { PageNumberStyle, ReportPage } from '../types/report'
+import type { PageNumberStyle, PdfFontMode, ReportPage } from '../types/report'
 import { getPhotoBlob } from './db'
 import { loadExportFonts } from './fontLoader'
 import { preparePhotoForExport } from './imageProcessor'
 
 /**
- * Ensures text only contains glyphs supported by the embedded TTF font so pdf-lib
+ * Ensures text only contains glyphs supported by the embedded font so pdf-lib
  * never throws an encoding crash on unexpected characters (e.g. emoji).
  */
 function sanitizeTextForFont(font: PDFFont, text: string): string {
@@ -43,7 +45,12 @@ function sanitizeTextForFont(font: PDFFont, text: string): string {
 /**
  * Wraps text into lines within maxWidthPt without breaking words unnecessarily.
  */
-function wrapTextToWidth(font: PDFFont, text: string, fontSizePt: number, maxWidthPt: number): string[] {
+function wrapTextToWidth(
+  font: PDFFont,
+  text: string,
+  fontSizePt: number,
+  maxWidthPt: number,
+): string[] {
   const clean = sanitizeTextForFont(font, text).trim()
   if (!clean) return []
 
@@ -64,7 +71,6 @@ function wrapTextToWidth(font: PDFFont, text: string, fontSizePt: number, maxWid
         lines.push(current)
         current = word
       } else {
-        // Hard-break a single extra-long token
         let slice = ''
         for (const ch of word) {
           if (font.widthOfTextAtSize(slice + ch, fontSizePt) > maxWidthPt && slice) {
@@ -79,23 +85,36 @@ function wrapTextToWidth(font: PDFFont, text: string, fontSizePt: number, maxWid
     }
   }
   if (current) lines.push(current)
-  return lines.slice(0, 2) // Keep header compact to avoid overlapping column titles
+  return lines.slice(0, 2)
 }
 
 export async function generateReportPdf(
   pages: ReportPage[],
   pageNumberStyle: PageNumberStyle,
+  pdfFontMode: PdfFontMode = 'ttf',
   onProgress?: (current: number, total: number, detail: string) => void,
 ): Promise<Blob> {
   const pdfDoc = await PDFDocument.create()
-  pdfDoc.registerFontkit(fontkit)
 
-  const fonts = await loadExportFonts()
-  const regularFont = await pdfDoc.embedFont(fonts.regularBytes, { subset: true })
-  const boldFont = await pdfDoc.embedFont(fonts.boldBytes, { subset: true })
+  let regularFont: PDFFont
+  let boldFont: PDFFont
 
-  const pageWidthPt = mmToPt(A4_LAYOUT.pageWidthMm)
-  const pageHeightPt = mmToPt(A4_LAYOUT.pageHeightMm)
+  if (pdfFontMode === 'standard') {
+    // 100% zero-dependency PDF built-in StandardFonts fallback (no fontkit needed)
+    regularFont = await pdfDoc.embedFont(StandardFonts.Helvetica)
+    boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold)
+  } else {
+    // Register fontkit ONLY when embedding custom / Carlito TrueType (.ttf) fonts.
+    // Explicitly disable subsetting ({ subset: false }) to prevent iOS PDFKit missing-glyph bugs.
+    pdfDoc.registerFontkit(fontkit)
+    const fonts = await loadExportFonts()
+    regularFont = await pdfDoc.embedFont(fonts.regularBytes, { subset: false })
+    boldFont = await pdfDoc.embedFont(fonts.boldBytes, { subset: false })
+  }
+
+  // Strictly ISO A4 Landscape: [841.89, 595.28] pt (297mm × 210mm, never US Letter)
+  const pageWidthPt = ISO_A4_LANDSCAPE_WIDTH_PT
+  const pageHeightPt = ISO_A4_LANDSCAPE_HEIGHT_PT
   const bodySize = A4_LAYOUT.bodyFontPt
   const footerSize = A4_LAYOUT.footerFontPt
   const black = rgb(0, 0, 0)
@@ -124,7 +143,7 @@ export async function generateReportPdf(
       color: black,
     })
 
-    // 2. Row 2: Blank 5mm row (implicit spacing between syarikatTopMm and lokasiTopMm)
+    // 2. Row 2: Blank 5mm row (spacing between syarikatTopMm and lokasiTopMm)
 
     // 3. Row 3: "Lokasi:" in left 20mm column (11pt Regular) + location aligned at PHOTO_GRID_LEFT_MM (11pt Bold + Underline)
     const lokasiLabelY = baselineFromTopPt(A4_LAYOUT.lokasiTopMm, bodySize)
@@ -246,11 +265,14 @@ export async function generateReportPdf(
       })
     }
 
-    // Yield briefly between pages so mobile UI stays smooth during 20+ page exports
     await new Promise((resolve) => setTimeout(resolve, 0))
   }
 
-  const pdfBytes = await pdfDoc.save({ useObjectStreams: true })
-  const buffer = pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength) as ArrayBuffer
+  // Disable object streams for maximum compatibility with iOS PDFKit & Apple Preview
+  const pdfBytes = await pdfDoc.save({ useObjectStreams: false })
+  const buffer = pdfBytes.buffer.slice(
+    pdfBytes.byteOffset,
+    pdfBytes.byteOffset + pdfBytes.byteLength,
+  ) as ArrayBuffer
   return new Blob([buffer], { type: 'application/pdf' })
 }

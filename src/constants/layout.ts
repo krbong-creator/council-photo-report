@@ -37,6 +37,12 @@ export const A4_LAYOUT = {
   footerFontPt: 9.5,
 } as const
 
+export const APP_VERSION = 'v1.1'
+
+/** Exact ISO A4 Landscape dimensions in PDF points (297mm × 210mm, NOT US Letter) */
+export const ISO_A4_LANDSCAPE_WIDTH_PT = 841.89
+export const ISO_A4_LANDSCAPE_HEIGHT_PT = 595.28
+
 export const PHOTO_GRID_LEFT_MM = A4_LAYOUT.marginLeftMm + A4_LAYOUT.labelColWidthMm // 32mm
 export const CONTENT_RIGHT_MM = A4_LAYOUT.pageWidthMm - A4_LAYOUT.marginRightMm // 285mm
 export const PHOTO_GRID_WIDTH_MM = CONTENT_RIGHT_MM - PHOTO_GRID_LEFT_MM // 253mm
